@@ -73,31 +73,46 @@ func (s *Service) handleThreatDetectionHeartbeat(ctx context.Context, td models.
 	rulesChanged := rulesChangedFromHeartbeat(s.GetEnabledThreatRules(), newEnabledRules)
 	exceptionsChanged := exceptionsChangedFromHeartbeat(s.GetThreatDetectionExceptions(), newExceptions)
 
+	var rulesSynced, exceptionsSynced bool
+
 	if rulesChanged {
 		s.logger.LogInfo("threat detection rules changed from heartbeat response", "current rules", s.GetEnabledThreatRules(), "new rules", *newEnabledRules)
-		if err := s.UpdateEnabledThreatRules(ctx, *newEnabledRules); err != nil {
+		if err := s.rebuildFalcoRulesConfigWith(ctx, *newEnabledRules); err != nil {
 			s.logger.ReportError(ctx, err, "error updating enabled threat detection rules", "managerError")
+		} else {
+			rulesSynced = true
 		}
 	}
 
 	if exceptionsChanged {
 		s.logger.LogInfo("threat detection exceptions changed from heartbeat response")
-		s.SetThreatDetectionExceptions(*newExceptions)
-		if err := s.rebuildFalcoExceptionsConfig(ctx); err != nil {
+		if err := s.rebuildFalcoExceptionsConfigWith(ctx, *newExceptions); err != nil {
 			s.logger.ReportError(ctx, err, "error updating threat detection exceptions", "managerError")
+		} else {
+			exceptionsSynced = true
 		}
 	}
 
-	if rulesChanged || exceptionsChanged {
+	if rulesSynced || exceptionsSynced {
 		if err := s.restartDaemonSet(ctx, s.GetFalcoDaemonSetName()); err != nil {
 			s.logger.ReportError(ctx, err, "error restarting threat detection daemonset", "managerError")
+			return
+		}
+		if rulesSynced {
+			s.SetEnabledThreatRules(*newEnabledRules)
+		}
+		if exceptionsSynced {
+			s.SetThreatDetectionExceptions(*newExceptions)
 		}
 	}
 }
 
 func (s *Service) UpdateEnabledThreatRules(ctx context.Context, enabledRules []string) error {
+	if err := s.rebuildFalcoRulesConfigWith(ctx, enabledRules); err != nil {
+		return err
+	}
 	s.SetEnabledThreatRules(enabledRules)
-	return s.rebuildFalcoRulesConfig(ctx)
+	return nil
 }
 
 func (s *Service) WriteEmbeddedThreatRules(ctx context.Context) error {
